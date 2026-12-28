@@ -188,6 +188,19 @@
     z-index:99;
 }
 
+#weather #local .pluieponderee img {
+    width:14px;
+}
+
+#weather #forecast li .pluieponderee img {
+    width:10px;
+}
+
+#weather #forecast li .pluieponderee .pluiemm {
+    background-color:#2B2B32CC;
+    margin-left:4px;
+}
+
 #weather #forecast li .rafalesprevisionjour {
     font-size:8pt;
     text-align:right;

@@ -39,6 +39,12 @@ $('#digiclock').jdigiclock({
 
 ## Changelog
 
+### Version 3.3 - 2026-12-28
+* Rain: upcoming mm weighted by Meteofrance probability, instead of the raw daily sum (Toggle pluiePonderee)
+
+### Version 3.2.2 - 2026-04-08
+* Fix Meteofrance URLs
+
 ### Version 3.2.1 - 2023-09-23
 * Fix API for Normals (switched to long & lat parameters) 
   

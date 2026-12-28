@@ -329,8 +329,11 @@
                     var six_heures = 6 * 3600 * 1000;
                     var risques = {}; // probabilité (%) par fin de période : 06h, 12h, 18h, 00h UTC
                     $.each(data.properties.probability_forecast || [], function (n, proba) {
-                        if (typeof proba.rain_hazard_6h === 'number' || typeof proba.snow_hazard_6h === 'number')
-                            risques[new Date(proba.time).getTime()] = Math.max(proba.rain_hazard_6h || 0, proba.snow_hazard_6h || 0);
+                        var risque_max = Math.max(proba.rain_hazard_6h || 0, proba.snow_hazard_6h || 0);
+                        risques[new Date(proba.time).getTime()] = {
+                            pluie: typeof proba.rain_hazard_6h === 'number' ? risque_max : 100,
+                            neige: typeof proba.snow_hazard_6h === 'number' ? risque_max : 100 // souvent null entre J+2 et J+3 : mm bruts
+                        };
                     });
 
                     $.each(data.properties.forecast, function (n, creneau) {
@@ -339,17 +342,16 @@
                             return; // créneau déjà passé : on ne compte pas la pluie déjà tombée
 
                         // Une seule durée est renseignée par créneau. Neige en mm d'eau, comme la pluie
-                        var mm = 0;
+                        var mm_pluie = 0, mm_neige = 0;
                         $.each(['1h', '3h', '6h', '12h', '24h'], function (k, duree) {
-                            mm += (creneau['rain_' + duree] || 0) + (creneau['snow_' + duree] || 0);
+                            mm_pluie += creneau['rain_' + duree] || 0;
+                            mm_neige += creneau['snow_' + duree] || 0;
                         });
 
-                        var risque = risques[Math.ceil(fin / six_heures) * six_heures];
-                        if (typeof risque === 'undefined')
-                            risque = 100; // probabilité inconnue : mm bruts
+                        var risque = risques[Math.ceil(fin / six_heures) * six_heures] || { pluie: 100, neige: 100 }; // inconnu : mm bruts
 
                         var jour = new Date(fin - 1).toISOString().substring(0, 10); // 00h UTC appartient à la veille
-                        pluie_array[jour] = (pluie_array[jour] || 0) + mm * risque / 100;
+                        pluie_array[jour] = (pluie_array[jour] || 0) + (mm_pluie * risque.pluie + mm_neige * risque.neige) / 100;
                     });
 
                     $.each(pluie_array, function (jour, mm) {
@@ -459,7 +461,7 @@
                 soleil = '<font color="yellow">☀</font> ▲&nbsp;' + sunrise_formatted + '&nbsp;&nbsp;&nbsp;▼&nbsp;' + sunset_formatted;                
                 el.find('#soleil').append(soleil);
 
-             
+
                 // On récupère les normales saisnonières
                 $.getJSON('https://rwg.meteofrance.com/internet2018client/2.0/normals?' + el.weatherLocationCoord + '&token=__Wj7dVSTjV9YGu1guveLyDq0g7S7TfTjaHBTPTpO0kj8__' // http://ws.meteofrance.com/ws/getDetail/france/'+ el.weatherLocationCode + '.json'
                     , function (data) {

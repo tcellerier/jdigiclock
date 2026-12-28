@@ -24,6 +24,7 @@
  * 24-FEB-2022   3.2 Add rainfall and wind gust
  * 23-SEP-2023   3.2.1 Fix API Normals (switched to long & lat) 
  * 8-APR-2026   3.2.2  Fix Meteofrance URLs
+ * 28-DEC-2026  3.3  Rain: upcoming mm weighted by Meteofrance probability, instead of the raw daily sum (option pluiePonderee)
  *                
  *
  * Dual licensed under the MIT and GPL licenses:
@@ -46,6 +47,7 @@
                 weatherLocationCode: '751170', // Meteofrance city code
                 weatherLocationCoord: 'lat=48.871916&lon=2.33923', // Latitude & Longitude
                 weatherUpdate: 59,
+                pluiePonderee: true, // true = mm x probabilité de pluie (appel API forecast/gp en plus), false = mm bruts du jour (ancienne version)
                 svrOffset: 0   
             };
 
@@ -74,6 +76,7 @@
                 $this.weatherLocationCode = o.weatherLocationCode;
                 $this.weatherLocationCoord = o.weatherLocationCoord;
                 $this.weatherUpdate = o.weatherUpdate;
+                $this.pluiePonderee = o.pluiePonderee;
                 $this.svrOffset = o.svrOffset;
                 $this.clockImagesPath = o.imagesPath + 'clock/';
                 $this.weatherImagesPath = o.imagesPath + 'picto/';
@@ -276,7 +279,13 @@
     }
 
  $.fn.getWeather = function(el) {
+
+    /*$.ajaxSetup({
+        crossOrigin: true,
+        proxy: proxyGoogleCrossOrigin
+    }); */
     
+
     // On récupère les prévisions journalières
     $.getJSON('https://rwg.meteofrance.com/internet2018client/2.0/forecast?id=' + el.weatherLocationCode + '&instants=&day=5&token=__Wj7dVSTjV9YGu1guveLyDq0g7S7TfTjaHBTPTpO0kj8__' // http://ws.meteofrance.com/ws/getDetail/france/'+ el.weatherLocationCode + '.json'
         , function (data) {
@@ -327,8 +336,10 @@
                 day_max = data.properties.daily_forecast[0].T_max;
 
                 var pluieprevision = "";
-                if (typeof data.properties.daily_forecast[0].total_precipitation_24h !== 'undefined' && data.properties.daily_forecast[0].total_precipitation_24h > 0 )
-                    pluieprevision = '<p style="color:#83C5E0;font-size:11pt;position:absolute;margin:15px 0px 0 -9px;"><img width="14px" src="' + el.imagesPath + 'rain_forecast.png">&nbsp;' + data.properties.daily_forecast[0].total_precipitation_24h + '<span style="font-size:70%">&nbsp;mm</span></p>';
+                if (el.pluiePonderee) // rempli plus bas (appel forecast/gp)
+                    pluieprevision = '<p class="pluieponderee" data-jour="' + data.properties.daily_forecast[0].time.substring(0, 10) + '" style="color:#83C5E0;font-size:10pt;position:absolute;margin:15px 0px 0 -9px;"></p>';
+                else if (typeof data.properties.daily_forecast[0].total_precipitation_24h !== 'undefined' && data.properties.daily_forecast[0].total_precipitation_24h > 0 )
+                    pluieprevision = '<p style="color:#83C5E0;font-size:10pt;position:absolute;margin:15px 0px 0 -9px;"><img width="14px" src="' + el.imagesPath + 'rain_forecast.png">&nbsp;' + data.properties.daily_forecast[0].total_precipitation_24h + '<span style="font-size:70%">&nbsp;mm</span></p>';
                          
                 var rafales = "";
                 var jour_rafales = data.properties.daily_forecast[0].time.substring(0, 10);
@@ -370,11 +381,10 @@
 
                      var d_date = new Date(data.properties.daily_forecast[i].time);
                      var forecast = '<li>'
-                                  +  '<div class="pluieprevisionjour">';
+                                  +  '<div class="pluieprevisionjour' + (el.pluiePonderee ? ' pluieponderee" data-jour="' + jour_rafales : '') + '">';
 
-                    if (typeof data.properties.daily_forecast[i].total_precipitation_24h !== 'undefined' && data.properties.daily_forecast[i].total_precipitation_24h > 0 )
+                    if (!el.pluiePonderee && typeof data.properties.daily_forecast[i].total_precipitation_24h !== 'undefined' && data.properties.daily_forecast[i].total_precipitation_24h > 0 )
                         forecast +=  '<span style="background-color: #2B2B32CC;text-align:left;margin-left:4px;"><img style="width:10px;" src="' + el.imagesPath + 'rain_forecast.png">&nbsp;' + data.properties.daily_forecast[i].total_precipitation_24h + ' <span style="font-size:80%">mm</span>&nbsp;</span>';
-                        
 
                     forecast    += '</div>'
                                   + rafales
@@ -408,6 +418,60 @@
 
                 soleil = '<font color="yellow">☀</font> ▲&nbsp;' + sunrise_formatted + '&nbsp;&nbsp;&nbsp;▼&nbsp;' + sunset_formatted;                
                 el.find('#soleil').append(soleil);
+             
+
+                if (el.pluiePonderee) {
+                    // Pluie prévue par jour = somme des (mm de chaque créneau x probabilité de pluie de sa période de 6h)
+                    // Les probabilités sont celles du site meteofrance.com (nuit, matin, après-midi, soirée)
+                    // NB: total_precipitation_24h est la somme brute des créneaux, y compris la pluie déjà tombée aujourd'hui
+                    var creneaux = data.properties.forecast;
+
+                    // Fin de la période de 6h (06h, 12h, 18h, 00h UTC) qui contient le créneau. "time" est toujours la fin du créneau
+                    function finPeriode(time) {
+                        var six_heures = 6 * 3600 * 1000;
+                        return Math.ceil(new Date(time).getTime() / six_heures) * six_heures;
+                    }
+
+                    function affichePluie(risques, prefixe) {
+                        var pluie = {};
+                        $.each(creneaux, function (n, creneau) {
+                            var fin = new Date(creneau.time).getTime();
+                            if (fin <= new Date().getTime()) 
+                                return; // créneau déjà passé
+
+                            // Une seule durée est renseignée par créneau (1h, puis 3h, puis 6h). Neige en mm d'eau, comme la pluie
+                            var mm = 0;
+                            $.each(['1h', '3h', '6h', '12h', '24h'], function (k, duree) {
+                                mm += (creneau['rain_' + duree] || 0) + (creneau['snow_' + duree] || 0);
+                            });
+
+                            var risque = risques[finPeriode(creneau.time)];
+                            if (typeof risque === 'undefined') 
+                                risque = 100; // probabilité inconnue : mm bruts
+
+                            var jour = new Date(fin - 1).toISOString().substring(0, 10); // 00h UTC appartient à la veille
+                            pluie[jour] = (pluie[jour] || 0) + mm * risque / 100;
+                        });
+
+                        el.find('.pluieponderee').each(function () {
+                            var mm = Math.round((pluie[$(this).attr('data-jour')] || 0) * 10) / 10;
+                            if (mm > 0)
+                                $(this).html('<span class="pluiemm"><img src="' + el.imagesPath + 'rain_forecast.png">&nbsp;' + prefixe + mm + '<span style="font-size:80%">&nbsp;mm</span>&nbsp;</span>');
+                        });
+                    }
+
+                    $.getJSON('https://rwg.meteofrance.com/internet2018client/2.0/forecast/gp?id=' + el.weatherLocationCode + '&instants=morning,afternoon,evening,night&token=__Wj7dVSTjV9YGu1guveLyDq0g7S7TfTjaHBTPTpO0kj8__'
+                        , function (data) {
+                            var risques = {};
+                            $.each(data.properties.forecast, function (n, periode) {
+                                if (typeof periode.precipitation_hazard_6h === 'number')
+                                    risques[finPeriode(periode.time)] = periode.precipitation_hazard_6h;
+                            });
+                            affichePluie(risques, '');
+                        }).fail(function () {
+                            affichePluie({}, '&le;&nbsp;'); // sans les probabilités : mm bruts, donc un maximum
+                        });
+                }
 
 
                 // On récupère les normales saisnonières
@@ -476,11 +540,18 @@
 
 
             $('#reload').click(function() {
+                 /*el.find('#weather').html('');
+                 el.find('#weather').css('background', 'url('
+                     + el.weatherImagesPath 
+                     + 'blank.png) 50% 0 no-repeat'); */
                  $.fn.getWeather(el);
             });
              
         });
 
+     /* $.ajaxSetup({
+        crossOrigin: false
+    });  */ 
 
 
     }

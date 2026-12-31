@@ -34,10 +34,13 @@ $('#digiclock').jdigiclock({
 
 ## Preview
 ![alt tag](screenshot.png)
-
+![alt tag](screenshot_alt.png)
 
 
 ## Changelog
+
+### Version 3.4 - 2026-12-31
+* Tap or swipe the forecasts to switch between 4 x 6h blocks (night, morning, afternoon, evening) and the next 4 days.
 
 ### Version 3.3 - 2026-12-28
 * Rain: upcoming mm weighted by Meteofrance probability, instead of the raw daily sum (Toggle pluiePonderee)

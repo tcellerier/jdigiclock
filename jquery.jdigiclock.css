@@ -145,6 +145,12 @@
     margin:158px 0 0 0px;
     padding:0;
     position: relative;
+    cursor:pointer;
+    transition:transform .2s ease-in-out;
+    touch-action:pan-y; /* glissement horizontal géré par le plugin */
+    user-select:none;
+    -webkit-user-select:none;
+    -webkit-tap-highlight-color:transparent;
 }
 
 #weather #forecast li {
@@ -165,6 +171,16 @@
 
 #weather #forecast li .dayname {
     font-size:12pt;
+}
+
+#weather #forecast li .daypart_day {
+    font-size:8pt;
+    color:#b9bbc6;
+    margin-right:4px;
+}
+
+#weather #forecast li .daypart {
+    font-size:10.5pt;
 }
 
 #weather #forecast li img {
@@ -199,17 +215,28 @@
 }
 
 #weather #bottom {
+    display:flex;
+    justify-content:space-between; /* les points sont centrés dans l'espace libre */
+    align-items:center;
+    min-height:27px;
     text-align:right;
     margin:3px 15px 0px 15px;
 }
 #weather #soleil {
     text-align:left;
     float:left;
-    font-size:20px;
+    font-size:14px;
+}
+
+#weather #soleil .astre {
+    color:#C8CAD2; /* couleur du soleil et de la lune */
+    width:14px;
+    height:14px;
+    vertical-align:-2px;
 }
 
 #weather #update {
-    margin:4px 0px 0px 0px;
+    margin:0;
     float:right;
     text-align:right;
     font-size:14px;
@@ -219,4 +246,36 @@
     margin:-2px 4px 0 0;
     vertical-align:middle;
     cursor:pointer;
+}
+
+/* Bascule 6 h / jours */
+#weather #forecast.flip {
+    transform:rotateX(90deg);
+}
+
+/* Points : à gauche = 6 h, à droite = jours */
+#weather #forecast_dots {
+    padding:8px 15px;
+    line-height:8px;
+    cursor:pointer;
+    -webkit-tap-highlight-color:transparent;
+}
+
+#weather #forecast_dots i {
+    display:inline-block;
+    width:8px;
+    height:8px;
+    margin:0 3px;
+    border-radius:50%;
+    background:rgba(255,255,255,0.35);
+    transition:background .2s;
+}
+
+#weather #forecast_dots i:first-child,
+#weather #forecast_dots.jours i:last-child {
+    background:#fff;
+}
+
+#weather #forecast_dots.jours i:first-child {
+    background:rgba(255,255,255,0.35);
 }

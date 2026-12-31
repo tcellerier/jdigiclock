@@ -25,6 +25,7 @@
  * 23-SEP-2023   3.2.1 Fix API Normals (switched to long & lat) 
  * 8-APR-2026   3.2.2  Fix Meteofrance URLs
  * 28-DEC-2026  3.3  Rain: upcoming mm weighted by Meteofrance probability, instead of the raw daily sum (option pluiePonderee)
+ * 31-DEC-2026  3.4  Tap or swipe the forecasts to switch between 4 x 6h blocks (night, morning, afternoon, evening) and the next 4 days. Always starts on 6h blocks when the page loads
  *                
  *
  * Dual licensed under the MIT and GPL licenses:
@@ -55,11 +56,13 @@
             regional['fr'] = {
                 monthNames: ['Jan', 'Fév', 'Mar', 'Avr', 'Mai', 'Juin', 'Juil', 'Août', 'Sept', 'Oct', 'Nov', 'Déc'],
                 dayNames: ['Dim', 'Lun', 'Mar', 'Mer', 'Jeu', 'Ven', 'Sam'],
+                dayParts: ['Nuit', 'Matin', 'Après-midi', 'Soirée'], // 0h-6h, 6h-12h, 12h-18h, 18h-24h
                 lang: 'fr'
             }
             regional['en'] = {
                 monthNames: ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'],
                 dayNames: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'],
+                dayParts: ['Night', 'Morning', 'Afternoon', 'Evening'],
                 lang: 'en'
             }
 
@@ -77,6 +80,7 @@
                 $this.weatherLocationCoord = o.weatherLocationCoord;
                 $this.weatherUpdate = o.weatherUpdate;
                 $this.pluiePonderee = o.pluiePonderee;
+                $this.mode6h = true; // blocs de 6h à l'ouverture de la page, false = jours
                 $this.svrOffset = o.svrOffset;
                 $this.clockImagesPath = o.imagesPath + 'clock/';
                 $this.weatherImagesPath = o.imagesPath + 'picto/';
@@ -106,6 +110,8 @@
 
     $.fn.displayClock = function(el) {
         $.fn.getTime(el);
+        if (el.meteo && el.mode6h && new Date().getMinutes() == 0)
+            $.fn.showForecast(el); // le bloc de 6h en cours a pu changer
         setTimeout(function() {$.fn.displayClock(el)}, $.fn.delay());
     }
 
@@ -278,6 +284,142 @@
         }
     }
 
+    // Probabilité de pluie / neige (%) par fin de période de 6h : 06h, 12h, 18h, 00h UTC
+    $.fn.risquesPluie = function(data) {
+        var risques = {};
+        $.each(data.properties.probability_forecast || [], function (n, proba) {
+            var risque_max = Math.max(proba.rain_hazard_6h || 0, proba.snow_hazard_6h || 0);
+            risques[new Date(proba.time).getTime()] = {
+                pluie: typeof proba.rain_hazard_6h === 'number' ? risque_max : 100,
+                neige: typeof proba.snow_hazard_6h === 'number' ? risque_max : 100 // souvent null entre J+2 et J+3 : mm bruts
+            };
+        });
+        return risques;
+    }
+
+    // Pluie d'un créneau en mm, pondérée par sa probabilité si l'option pluiePonderee est active
+    $.fn.pluieCreneau = function(el, creneau, risques) {
+        // Une seule durée est renseignée par créneau. Neige en mm d'eau, comme la pluie
+        var mm_pluie = 0, mm_neige = 0;
+        $.each(['1h', '3h', '6h', '12h', '24h'], function (k, duree) {
+            mm_pluie += creneau['rain_' + duree] || 0;
+            mm_neige += creneau['snow_' + duree] || 0;
+        });
+        if (!el.pluiePonderee)
+            return mm_pluie + mm_neige;
+
+        var six_heures = 6 * 3600 * 1000;
+        var risque = risques[Math.ceil(new Date(creneau.time).getTime() / six_heures) * six_heures] || { pluie: 100, neige: 100 }; // inconnu : mm bruts
+        return (mm_pluie * risque.pluie + mm_neige * risque.neige) / 100;
+    }
+
+    // Les 4 prochains jours
+    $.fn.forecastJours = function(el) {
+        return $.map(el.meteo.data.properties.daily_forecast.slice(1, 5), function (prevision) {
+            var jour = prevision.time.substring(0, 10);
+            var d_date = new Date(prevision.time);
+            return {
+                titre: el.lang.dayNames[d_date.getDay()] + '&nbsp;' + d_date.getDate(),
+                pluie: el.meteo.pluie[jour],
+                rafales: el.meteo.rafales[jour],
+                icone: prevision.daily_weather_icon,
+                description: prevision.daily_weather_description,
+                T_min: prevision.T_min,
+                T_max: prevision.T_max
+            };
+        });
+    }
+
+    // Les 4 prochains blocs de 6h (heure locale), en commençant par le bloc en cours : seules ses heures restantes comptent
+    $.fn.forecast6h = function(el) {
+        var maintenant = new Date();
+        var heure_en_cours = new Date(maintenant).setMinutes(0, 0, 0);
+        var blocs = [];
+
+        for (var n = 0; n < 4; n++) {
+            var debut = new Date(maintenant);
+            debut.setHours((Math.floor(maintenant.getHours() / 6) + n) * 6, 0, 0, 0);
+            var fin = new Date(debut);
+            fin.setHours(debut.getHours() + 6);
+
+            var temperatures = [], creneaux = [], creneaux_pluie = [], pluie = 0, rafales = 0;
+            $.each(el.meteo.data.properties.forecast, function (k, creneau) {
+                var heure = new Date(creneau.time).getTime();
+                // Température : valeur instantanée, on prend les deux bornes du bloc
+                if (heure >= Math.max(debut.getTime(), heure_en_cours) && heure <= fin.getTime())
+                    temperatures.push(creneau.T);
+                // Le reste porte sur le créneau qui se termine à "time"
+                if (heure > Math.max(debut.getTime(), maintenant.getTime()) && heure <= fin.getTime()) {
+                    var mm = $.fn.pluieCreneau(el, creneau, el.meteo.risques);
+                    pluie += mm;
+                    rafales = Math.max(rafales, creneau.wind_speed_gust || 0);
+                    creneaux.push(creneau);
+                    if (mm > 0)
+                        creneaux_pluie.push(creneau);
+                }
+            });
+            if (creneaux.length == 0)
+                continue; // pas de données pour ce bloc
+
+            // Icône la plus fréquente du bloc, parmi les heures de verglas ou à défaut de neige, même s'il n'y en a qu'une,
+            // sinon parmi les heures de pluie s'il pleut au moins un tiers du temps
+            var creneaux_verglas = creneaux.filter(function (creneau) { return /vergla/i.test(creneau.weather_description); });
+            var creneaux_neige = creneaux.filter(function (creneau) { return /neige|flocon/i.test(creneau.weather_description); });
+            var candidats = creneaux_verglas.length ? creneaux_verglas
+                          : creneaux_neige.length ? creneaux_neige
+                          : creneaux_pluie.length * 3 >= creneaux.length ? creneaux_pluie : creneaux;
+            var compte = {}, choix = candidats[0];
+            $.each(candidats, function (k, creneau) {
+                compte[creneau.weather_icon] = (compte[creneau.weather_icon] || 0) + 1;
+            });
+            $.each(candidats, function (k, creneau) {
+                if (compte[creneau.weather_icon] > compte[choix.weather_icon])
+                    choix = creneau;
+            });
+
+            blocs.push({
+                titre: '<span class="daypart_day">' + el.lang.dayNames[debut.getDay()] + '&nbsp;' + debut.getDate() + '</span>'
+                     + '<span class="daypart">' + el.lang.dayParts[debut.getHours() / 6] + '</span>',
+                pluie: Math.round(pluie * 10) / 10,
+                rafales: rafales,
+                icone: choix.weather_icon,
+                description: choix.weather_description,
+                T_min: Math.min.apply(null, temperatures),
+                T_max: Math.max.apply(null, temperatures)
+            });
+        }
+        return blocs;
+    }
+
+    // Affiche le bandeau des 4 prévisions selon le mode courant
+    $.fn.showForecast = function(el) {
+        var html = '';
+        $.each(el.mode6h ? $.fn.forecast6h(el) : $.fn.forecastJours(el), function (n, prevision) {
+            html += '<li><div class="pluieprevisionjour">';
+            if (prevision.pluie > 0)
+                html += '<span style="background-color: #2B2B32CC;text-align:left;margin-left:4px;"><img style="width:10px;" src="' + el.imagesPath + 'rain_forecast.png">&nbsp;' + prevision.pluie + ' <span style="font-size:80%">mm</span>&nbsp;</span>';
+            html += '</div>';
+            if (prevision.rafales > 0)
+                html += '<div class="rafalesprevisionjour"><span style="background-color: #ED1C2388;text-align:right;margin-right:3px;">&nbsp;' + Math.ceil(prevision.rafales * 3.6 / 5) * 5 + ' <span style="font-size:80%">km/h</span>&nbsp;</span></div>';
+            html += '<p class="dayname">' + prevision.titre + '</p>'
+                  + '<img style="position: relative; top: -20px;" src="' + el.weatherImagesPath + prevision.icone + '.svg" alt="' + prevision.description + '" title="' + prevision.description + '" />'
+                  + '<div class="daytemp">' + Math.round(prevision.T_min) + '&deg;&nbsp;/&nbsp;' + Math.round(prevision.T_max) + '&deg;</div></li>';
+        });
+        el.find('#forecast').html(html);
+        el.find('#forecast_dots').toggleClass('jours', !el.mode6h);
+    }
+
+    // Bascule 6 h / jours : le bandeau se retourne, puis revient avec les autres prévisions
+    $.fn.switchForecast = function(el) {
+        el.mode6h = !el.mode6h;
+        el.find('#forecast').addClass('flip');
+        clearTimeout(el.timerFlip);
+        el.timerFlip = setTimeout(function() {
+            $.fn.showForecast(el);
+            el.find('#forecast').removeClass('flip');
+        }, 200); // durée de la transition CSS
+    }
+
  $.fn.getWeather = function(el) {
 
     /*$.ajaxSetup({
@@ -324,34 +466,16 @@
 
                 // On calcule la pluie prévue pour chaque jour, en mm
                 var pluie_array = {};
+                var risques = $.fn.risquesPluie(data);
                 if (el.pluiePonderee) {
                     // Somme des (mm de chaque créneau à venir x probabilité de pluie de sa période de 6h)
-                    var six_heures = 6 * 3600 * 1000;
-                    var risques = {}; // probabilité (%) par fin de période : 06h, 12h, 18h, 00h UTC
-                    $.each(data.properties.probability_forecast || [], function (n, proba) {
-                        var risque_max = Math.max(proba.rain_hazard_6h || 0, proba.snow_hazard_6h || 0);
-                        risques[new Date(proba.time).getTime()] = {
-                            pluie: typeof proba.rain_hazard_6h === 'number' ? risque_max : 100,
-                            neige: typeof proba.snow_hazard_6h === 'number' ? risque_max : 100 // souvent null entre J+2 et J+3 : mm bruts
-                        };
-                    });
-
                     $.each(data.properties.forecast, function (n, creneau) {
                         var fin = new Date(creneau.time).getTime(); // "time" est la fin du créneau
                         if (fin <= new Date().getTime())
                             return; // créneau déjà passé : on ne compte pas la pluie déjà tombée
 
-                        // Une seule durée est renseignée par créneau. Neige en mm d'eau, comme la pluie
-                        var mm_pluie = 0, mm_neige = 0;
-                        $.each(['1h', '3h', '6h', '12h', '24h'], function (k, duree) {
-                            mm_pluie += creneau['rain_' + duree] || 0;
-                            mm_neige += creneau['snow_' + duree] || 0;
-                        });
-
-                        var risque = risques[Math.ceil(fin / six_heures) * six_heures] || { pluie: 100, neige: 100 }; // inconnu : mm bruts
-
                         var jour = new Date(fin - 1).toISOString().substring(0, 10); // 00h UTC appartient à la veille
-                        pluie_array[jour] = (pluie_array[jour] || 0) + (mm_pluie * risque.pluie + mm_neige * risque.neige) / 100;
+                        pluie_array[jour] = (pluie_array[jour] || 0) + $.fn.pluieCreneau(el, creneau, risques);
                     });
 
                     $.each(pluie_array, function (jour, mm) {
@@ -411,55 +535,62 @@
 
 
                  el.find('#weather').append('<ul id="forecast"></ul>');
-                 for (i = 1; i <= 4; i++) {
-                    
-                    var rafales = "";
-                    var jour_rafales = data.properties.daily_forecast[i].time.substring(0, 10);
-                    if (typeof vents_rafales_array[jour_rafales] !== 'undefined' && vents_rafales_array[jour_rafales] > 0) {
-                        var rafales_kmh = Math.ceil(vents_rafales_array[jour_rafales] * 3.6 / 5) * 5;
-                        rafales = '<div class="rafalesprevisionjour"><span style="background-color: #ED1C2388;text-align:right;margin-right:3px;">&nbsp;' + rafales_kmh + ' <span style="font-size:80%">km/h</span>&nbsp;</span></div>';
+                 // Conservé pour pouvoir basculer jours / 6 h sans rappeler l'API
+                 el.meteo = { data: data, pluie: pluie_array, rafales: vents_rafales_array, risques: risques };
+
+                el.find('#weather').append('<div id="bottom"><div id="soleil"></div>'
+                    + '<div id="forecast_dots"><i></i><i></i></div>'
+                    + '<div id="update"><img src="' + el.imagesPath + 'refresh_grey.png" alt="reload" title="reload" id="reload" />' + el.timeUpdate + '</div></div>');
+
+                $.fn.showForecast(el);
+                var toucher;
+                el.find('#forecast, #forecast_dots').click(function() {
+                    $.fn.switchForecast(el);
+                });
+                el.find('#forecast').on('touchstart', function(e) {
+                    toucher = e.originalEvent.touches[0];
+                }).on('touchend', function(e) {
+                    var fin = e.originalEvent.changedTouches[0];
+                    var dx = Math.abs(fin.clientX - toucher.clientX), dy = Math.abs(fin.clientY - toucher.clientY);
+                    if (dx > 40 && dx > dy) { // glissement horizontal
+                        e.preventDefault(); // pas de clic en plus
+                        $.fn.switchForecast(el);
                     }
-
-                     var d_date = new Date(data.properties.daily_forecast[i].time);
-                     var forecast = '<li>'
-                                  +  '<div class="pluieprevisionjour">';
-
-                    if (pluie_array[jour_rafales] > 0)
-                        forecast +=  '<span style="background-color: #2B2B32CC;text-align:left;margin-left:4px;"><img style="width:10px;" src="' + el.imagesPath + 'rain_forecast.png">&nbsp;' + pluie_array[jour_rafales] + ' <span style="font-size:80%">mm</span>&nbsp;</span>';
-                        
-
-                    forecast    += '</div>'
-                                  + rafales
-                                  +   '<p class="dayname">' + el.lang.dayNames[d_date.getDay()] + '&nbsp;' + d_date.getDate() + '</p>'
-                                  + '<img style="position: relative; top: -20px;" src="' 
-                                  + el.weatherImagesPath 
-                                  + data.properties.daily_forecast[i].daily_weather_icon
-                                  + '.svg" alt="' 
-                                  + data.properties.daily_forecast[i].daily_weather_description
-                                  + '" title="' 
-                                  + data.properties.daily_forecast[i].daily_weather_description 
-                                  + '" />'
-                                  + '<div class="daytemp">' 
-                                  + Math.round(data.properties.daily_forecast[i].T_min)
-                                  + '&deg;&nbsp;/&nbsp;' 
-                                  + Math.round(data.properties.daily_forecast[i].T_max)
-                                  + '&deg;</div>';
-                               
-                     forecast    += '</li>';
-                     el.find('#forecast').append(forecast);
-
-                 }
-                
-
-                el.find('#weather').append('<div id="bottom"><div id="soleil"></div><div id="update"><img src="' + el.imagesPath + 'refresh_grey.png" alt="reload" title="reload" id="reload" />' + el.timeUpdate + '</div></div>');
+                });
                 
                 sunrise = new Date( data.properties.daily_forecast[0].sunrise_time );
                 sunrise_formatted = sunrise.getHours() + "h" + (sunrise.getMinutes()<10?'0':'') + sunrise.getMinutes();
                 sunset = new Date( data.properties.daily_forecast[0].sunset_time );
                 sunset_formatted = sunset.getHours() + "h" + (sunset.getMinutes()<10?'0':'') + sunset.getMinutes();
 
-                soleil = '<font color="yellow">☀</font> ▲&nbsp;' + sunrise_formatted + '&nbsp;&nbsp;&nbsp;▼&nbsp;' + sunset_formatted;                
+                // SVG plutôt qu'emojis : même taille pour le soleil et la lune sur tous les appareils
+                var icone_soleil = '<svg class="astre" viewBox="3 3 18 18"><circle cx="12" cy="12" r="4.6" fill="currentColor"/>'
+                                 + '<path d="M12 3.9v1.7M12 18.4v1.7M3.9 12h1.7M18.4 12h1.7M6.3 6.3l1.2 1.2M16.5 16.5l1.2 1.2M17.7 6.3l-1.2 1.2M7.5 16.5l-1.2 1.2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>';
+                var icone_lune = '<svg class="astre" viewBox="3 3 18 18"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" fill="currentColor"/></svg>';
+                soleil = icone_soleil + '&nbsp;' + sunrise_formatted + '&nbsp;&nbsp;&nbsp;' + icone_lune + '&nbsp;' + sunset_formatted;
                 el.find('#soleil').append(soleil);
+
+                // On récupère les info de coucher / lever soleil -> deprécié
+                /* 
+                $.ajaxSetup({
+                    crossOrigin: false,
+                    proxy: proxyGoogleCrossOrigin
+                });
+                $.getJSON('https://rwg.meteofrance.com/internet2018client/2.0/ephemeris?lat=' + el.lat + '&lon=' + el.lon + '&token=__Wj7dVSTjV9YGu1guveLyDq0g7S7TfTjaHBTPTpO0kj8__' // https://api.sunrise-sunset.org/json?lat=48.887489&lng=2.32213&formatted=0
+                    , function (data) {
+                       // On met à jour les data que si l'API a retourné des données
+                        if (typeof data !== 'undefined' && data != null) {
+
+                            sunrise = new Date( data.properties.ephemeris.sunrise_time );
+                            sunrise_formatted = sunrise.getHours() + "h" + (sunrise.getMinutes()<10?'0':'') + sunrise.getMinutes();
+                            sunset = new Date( data.properties.ephemeris.sunset_time );
+                            sunset_formatted = sunset.getHours() + "h" + (sunset.getMinutes()<10?'0':'') + sunset.getMinutes();
+
+                            soleil = '<font color="yellow">☀</font> ▲&nbsp;' + sunrise_formatted + '&nbsp;&nbsp;&nbsp;▼&nbsp;' + sunset_formatted;
+                            el.find('#soleil').append(soleil);
+                        }
+                    });
+                */
 
 
                 // On récupère les normales saisnonières
